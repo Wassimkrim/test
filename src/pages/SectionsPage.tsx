@@ -41,7 +41,7 @@ export default function SectionsPage() {
         </div>
       )}
       <div className="mt-2 lg:mt-4 mx-auto w-full lg:max-w-[1080px]">
-        <BottomSectionCards includeMugs={true} />
+        <BottomSectionCards homeGrid />
       </div>
       <div className="mx-auto w-full lg:max-w-[1080px]">
         <BottomFooterBar />

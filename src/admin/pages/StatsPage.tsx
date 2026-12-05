@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   ShoppingBag,
   Clock,
@@ -10,6 +11,7 @@ import {
   Sparkles,
   ImageOff,
   Trash2,
+  AlertTriangle,
 } from 'lucide-react';
 import { productHasImage } from '../../lib/media';
 import { deleteOrderAdmin, updateOrderAdmin } from '../../services/adminService';
@@ -18,10 +20,12 @@ import { useAdminToast } from '../components/Toast';
 import {
   ORDER_STATUS_AR,
   type Coupon,
+  type DeliveryRate,
   type Order,
   type OrderStatus,
   type Product,
   type StoreSettings,
+  type ZrOffice,
 } from '../../types/store';
 
 const STATUSES: OrderStatus[] = [
@@ -37,6 +41,8 @@ interface StatsPageProps {
   orders: Order[];
   products: Product[];
   coupons: Coupon[];
+  deliveryRates?: DeliveryRate[];
+  zrOffices?: ZrOffice[];
   settings: StoreSettings;
   onSelectOrder: (order: Order) => void;
   onOpenNoImageProducts?: () => void;
@@ -47,11 +53,14 @@ export default function StatsPage({
   orders,
   products,
   coupons,
+  deliveryRates = [],
+  zrOffices = [],
   settings,
   onSelectOrder,
   onOpenNoImageProducts,
   onRefresh,
 }: StatsPageProps) {
+  const navigate = useNavigate();
   const { showToast } = useAdminToast();
   const [productStats, setProductStats] = useState<ProductStatRow[]>([]);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -159,8 +168,82 @@ export default function StatsPage({
     return [...usage.entries()].sort((a, b) => b[1].count - a[1].count).slice(0, 5);
   }, [orders, coupons]);
 
+  const deliveryConfigProblems = useMemo(() => {
+    const pickupCountByWilaya = new Map<number, number>();
+    for (const o of zrOffices) {
+      if (o.active && o.pickup) {
+        const c = Number(o.wilaya_code);
+        pickupCountByWilaya.set(c, (pickupCountByWilaya.get(c) || 0) + 1);
+      }
+    }
+    const zeroHome = deliveryRates.filter((r) => r.enabled && Number(r.home_price) === 0);
+    const missingDeskOffice = deliveryRates.filter(
+      (r) =>
+        r.enabled &&
+        Number(r.desk_price) > 0 &&
+        (pickupCountByWilaya.get(Number(r.wilaya_code)) || 0) === 0
+    );
+    return {
+      zeroHome,
+      missingDeskOffice,
+      hasAny: zeroHome.length > 0 || missingDeskOffice.length > 0,
+    };
+  }, [deliveryRates, zrOffices]);
+
   return (
     <div dir="rtl" className="space-y-6">
+      {deliveryConfigProblems.hasAny && (
+        <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-arabic text-sm font-bold text-amber-900 flex items-center gap-1.5">
+              <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
+              <span>تنبيهات إعدادات التوصيل ومكاتب ZR EXPRESS</span>
+            </h3>
+            <div className="flex items-center gap-2">
+              {deliveryConfigProblems.zeroHome.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => navigate('/admin/delivery')}
+                  className="rounded-lg bg-white border border-amber-300 px-2.5 py-1 font-arabic text-[11px] font-bold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                >
+                  تعديل أسعار التوصيل
+                </button>
+              )}
+              {deliveryConfigProblems.missingDeskOffice.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => navigate('/admin/zr-offices')}
+                  className="rounded-lg bg-white border border-amber-300 px-2.5 py-1 font-arabic text-[11px] font-bold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                >
+                  إدارة المكاتب
+                </button>
+              )}
+            </div>
+          </div>
+
+          {deliveryConfigProblems.zeroHome.length > 0 && (
+            <p className="font-arabic text-xs text-amber-900">
+              • ولايات مفعّلة بسعر توصيل للمنزل = 0:{' '}
+              <span className="font-bold">
+                {deliveryConfigProblems.zeroHome
+                  .map((r) => `${r.wilaya_code} (${r.wilaya_name})`)
+                  .join('، ')}
+              </span>
+            </p>
+          )}
+          {deliveryConfigProblems.missingDeskOffice.length > 0 && (
+            <p className="font-arabic text-xs text-amber-900">
+              • ولايات مفعّلة بسعر مكتب &gt; 0 بدون أي مكتب نشط متاح للزبائن:{' '}
+              <span className="font-bold">
+                {deliveryConfigProblems.missingDeskOffice
+                  .map((r) => `${r.wilaya_code} (${r.wilaya_name})`)
+                  .join('، ')}
+              </span>
+            </p>
+          )}
+        </div>
+      )}
+
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
         <div className="rounded-2xl bg-white p-4 border border-slate-200 shadow-xs">
           <div className="flex items-center justify-between text-[#00AEEF]">

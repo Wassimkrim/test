@@ -332,7 +332,7 @@ export default function Puzzle() {
       </PuzzleErrorBoundary>
 
       <BottomFooterBar />
-      <BottomSectionCards />
+      <BottomSectionCards currentSection="puzzle" />
     </PageShell>
   );
 }

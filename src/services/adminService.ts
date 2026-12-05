@@ -1,5 +1,7 @@
 import { supabase } from '../lib/supabase';
 import { fetchAllDeliveryRates, upsertDeliveryRate } from './delivery';
+import { fetchAllZrOfficesAdmin } from './zrOffices';
+import { invalidateStorefrontCache } from './storeService';
 import {
   DEFAULT_STORE_SETTINGS,
   DEMO_CATEGORIES,
@@ -27,7 +29,6 @@ import type {
   StoreSettings,
   SubFilter,
   WilayaDeliveryMode,
-  ZrOffice,
 } from '../types/store';
 import { convertImageToWebP } from '../utils/imageWebp';
 import { setAdminTrackingBypass } from './products';
@@ -357,6 +358,7 @@ export async function fetchAllAdminData() {
     sectionsRes,
     heroSlidesRes,
     deliveryRates,
+    zrOffices,
     ordersRes,
     couponsRes,
   ] = await Promise.all([
@@ -367,6 +369,7 @@ export async function fetchAllAdminData() {
     supabase.from('sections').select('*').order('sort_order', { ascending: true }),
     supabase.from('hero_slides').select('*').order('sort_order', { ascending: true }),
     fetchAllDeliveryRates(),
+    fetchAllZrOfficesAdmin(),
     supabase.from('orders').select('*').order('created_at', { ascending: false }),
     supabase.from('coupons').select('*').order('created_at', { ascending: false }),
   ]);
@@ -379,6 +382,7 @@ export async function fetchAllAdminData() {
     sections: (sectionsRes.data as SectionItem[]) || [],
     heroSlides: (heroSlidesRes.data as HeroSlide[]) || [],
     deliveryRates,
+    zrOffices,
     orders: (ordersRes.data as Order[]) || [],
     coupons: (couponsRes.data as Coupon[]) || [],
   };
@@ -495,6 +499,7 @@ export async function upsertSection(sec: Partial<SectionItem>) {
   if (!supabase) throw new Error('Supabase غير متصل');
   const { data, error } = await supabase.from('sections').upsert(sec).select().single();
   if (error) throw new Error(mapAdminDbError(error.message));
+  invalidateStorefrontCache();
   return data as SectionItem;
 }
 
@@ -502,6 +507,7 @@ export async function deleteSection(id: string) {
   if (!supabase) throw new Error('Supabase غير متصل');
   const { error } = await supabase.from('sections').delete().eq('id', id);
   if (error) throw new Error(mapAdminDbError(error.message));
+  invalidateStorefrontCache();
 }
 
 export async function upsertHeroSlide(slide: Partial<HeroSlide>) {
@@ -785,10 +791,6 @@ export async function saveWilayaDeliveryModes(
   modes: Record<string, WilayaDeliveryMode>
 ) {
   await saveSettingKey('wilaya_delivery_modes', modes);
-}
-
-export async function saveZrOffices(offices: ZrOffice[]) {
-  await saveSettingKey('zr_offices', offices);
 }
 
 export async function seedDemoDataToSupabase() {

@@ -1,37 +1,29 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { m } from 'motion/react';
 import {
   AlertCircle,
   Banknote,
   Building2,
-  Check,
   CheckCircle2,
+  Clock,
   Loader2,
   MapPin,
   Minus,
   Phone,
   Plus,
-  Search,
   Tag,
   Truck,
   X,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import {
-  WILAYA_DELIVERY_MODE_LABELS,
-  doesOfficeMatchCommune,
-  getAllZrOffices,
-  getWilayaOffices,
-  normalizeLocationText,
-  resolveWilayaDeliveryMode,
-} from '../data/zrOfficesData';
 import { fetchEnabledWilayas } from '../services/delivery';
 import { fetchCommunesByWilaya, type CommuneItem } from '../services/communes';
+import { fetchWilayaPickupOffices } from '../services/zrOffices';
 import { checkCouponRpc, submitOrderRpc, type CheckCouponResult } from '../services/storeService';
 import { notifyOrderTelegram } from '../services/telegramService';
 import type { DeliveryRate, DeliveryType, OrderItemPayload, ZrOffice } from '../types/store';
 import CommuneCombobox from './CommuneCombobox';
+import OfficePicker from './OfficePicker';
 
 interface OrderFormSectionProps {
   items: OrderItemPayload[];
@@ -78,11 +70,12 @@ export default function OrderFormSection({
   const [communesLoading, setCommunesLoading] = useState(false);
   const [communesError, setCommunesError] = useState<{ message: string; code?: string } | null>(null);
   const [deliveryType, setDeliveryType] = useState<DeliveryType>('home');
+
+  const [wilayaOffices, setWilayaOffices] = useState<ZrOffice[]>([]);
+  const [officesLoading, setOfficesLoading] = useState(false);
+  const [officesError, setOfficesError] = useState<string | null>(null);
   const [selectedOfficeId, setSelectedOfficeId] = useState<string | null>(null);
-  const [manualDeskMode, setManualDeskMode] = useState(false);
-  const [deskName, setDeskName] = useState('');
-  const [officesModalOpen, setOfficesModalOpen] = useState(false);
-  const [officesModalQuery, setOfficesModalQuery] = useState('');
+
   const [address, setAddress] = useState('');
   const [notes, setNotes] = useState('');
   const [couponInput, setCouponInput] = useState('');
@@ -93,6 +86,8 @@ export default function OrderFormSection({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successOrderNum, setSuccessOrderNum] = useState<string | null>(null);
   const [isDemoOrder, setIsDemoOrder] = useState(false);
+
+  const officesAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (deliveryRates.length > 0) {
@@ -147,42 +142,132 @@ export default function OrderFormSection({
   );
 
   const selectedRate = useMemo(
-    () => (wilayaCode !== null ? enabledRates.find((r) => Number(r.wilaya_code) === Number(wilayaCode)) : undefined),
+    () =>
+      wilayaCode !== null
+        ? enabledRates.find((r) => Number(r.wilaya_code) === Number(wilayaCode))
+        : undefined,
     [enabledRates, wilayaCode]
   );
 
-  const wilayaDeliveryMode = useMemo(
-    () => resolveWilayaDeliveryMode(settings, wilayaCode),
-    [settings, wilayaCode]
-  );
-
-  const wilayaOffices = useMemo(
-    () => getWilayaOffices(settings, wilayaCode, true),
-    [settings, wilayaCode]
-  );
-
-  const sortedWilayaOffices = useMemo(() => {
-    if (wilayaOffices.length === 0) return [];
-    if (deliveryType !== 'home' || !commune) return wilayaOffices;
-    const matching: ZrOffice[] = [];
-    const others: ZrOffice[] = [];
-    for (const office of wilayaOffices) {
-      if (doesOfficeMatchCommune(office, commune, communes)) {
-        matching.push(office);
-      } else {
-        others.push(office);
-      }
+  // Fetch communes whenever wilayaCode changes
+  useEffect(() => {
+    if (hideDelivery || wilayaCode === null) {
+      setCommunes([]);
+      setCommunesError(null);
+      setCommunesLoading(false);
+      return;
     }
-    return [...matching, ...others];
-  }, [wilayaOffices, deliveryType, commune, communes]);
+    let active = true;
+    setCommunesLoading(true);
+    setCommunesError(null);
+    fetchCommunesByWilaya(wilayaCode)
+      .then((res) => {
+        if (!active) return;
+        setCommunes(res.communes);
+        setCommunesError(res.error);
+      })
+      .finally(() => {
+        if (active) setCommunesLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [hideDelivery, wilayaCode]);
 
-  const formatOfficeLabel = (office: ZrOffice) =>
-    `${office.name} — ${office.commune}${office.address ? ` (${office.address})` : ''}`;
+  // Fetch active pickup offices for chosen wilaya via src/services/zrOffices.ts
+  useEffect(() => {
+    officesAbortRef.current?.abort();
+
+    if (hideDelivery || wilayaCode === null) {
+      setWilayaOffices([]);
+      setOfficesError(null);
+      setOfficesLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    officesAbortRef.current = controller;
+    let active = true;
+    setOfficesLoading(true);
+    setOfficesError(null);
+
+    fetchWilayaPickupOffices(wilayaCode, controller.signal)
+      .then((res) => {
+        if (!active || controller.signal.aborted) return;
+        if (res.error) {
+          setWilayaOffices([]);
+          setOfficesError(res.error.message);
+        } else {
+          setWilayaOffices(res.offices);
+          setOfficesError(null);
+        }
+      })
+      .finally(() => {
+        if (active && !controller.signal.aborted) {
+          setOfficesLoading(false);
+        }
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [hideDelivery, wilayaCode]);
+
+  const hasDeskRate = Boolean(selectedRate && selectedRate.desk_price > 0);
+  const deskUnavailable = Boolean(
+    wilayaCode !== null &&
+      selectedRate &&
+      !officesLoading &&
+      (officesError !== null || !hasDeskRate || wilayaOffices.length === 0)
+  );
+  const canUseDesk = Boolean(
+    wilayaCode !== null &&
+      hasDeskRate &&
+      !officesLoading &&
+      !officesError &&
+      wilayaOffices.length > 0
+  );
+
+  // Force home delivery whenever stop desk is unavailable or office fetch fails
+  useEffect(() => {
+    if (deliveryType === 'desk' && deskUnavailable) {
+      setDeliveryType('home');
+      setSelectedOfficeId(null);
+    }
+  }, [deliveryType, deskUnavailable]);
+
+  // Auto-select the single office when wilaya has exactly one office and desk delivery is chosen
+  useEffect(() => {
+    if (deliveryType !== 'desk') return;
+    if (wilayaOffices.length === 1) {
+      if (selectedOfficeId !== wilayaOffices[0].id) {
+        setSelectedOfficeId(wilayaOffices[0].id);
+      }
+      return;
+    }
+    if (
+      selectedOfficeId &&
+      !wilayaOffices.some((o) => o.id === selectedOfficeId)
+    ) {
+      setSelectedOfficeId(null);
+    }
+  }, [deliveryType, wilayaOffices, selectedOfficeId]);
+
+  const selectedOffice = useMemo(
+    () =>
+      deliveryType === 'desk' && selectedOfficeId
+        ? wilayaOffices.find((o) => o.id === selectedOfficeId) || null
+        : null,
+    [deliveryType, selectedOfficeId, wilayaOffices]
+  );
 
   const rawDeliveryFee = selectedRate
     ? deliveryType === 'home'
       ? selectedRate.home_price
-      : selectedRate.desk_price
+      : canUseDesk
+        ? selectedRate.desk_price
+        : selectedRate.home_price
     : 0;
 
   const isFreeDelivery =
@@ -215,129 +300,31 @@ export default function OrderFormSection({
     }
   };
 
-  useEffect(() => {
-    if (hideDelivery || wilayaCode === null || deliveryType !== 'home') {
-      setCommunes([]);
-      setCommunesError(null);
-      setCommunesLoading(false);
-      return;
-    }
-    let active = true;
-    setCommunesLoading(true);
-    setCommunesError(null);
-    fetchCommunesByWilaya(wilayaCode)
-      .then((res) => {
-        if (!active) return;
-        setCommunes(res.communes);
-        setCommunesError(res.error);
-      })
-      .finally(() => {
-        if (active) setCommunesLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [wilayaCode, deliveryType]);
-
-  useEffect(() => {
-    if (wilayaDeliveryMode === 'home_only' && deliveryType !== 'home') {
-      setDeliveryType('home');
-    } else if (wilayaDeliveryMode === 'desk_only' && deliveryType !== 'desk') {
-      setDeliveryType('desk');
-      setCommune('');
-    }
-  }, [wilayaDeliveryMode, deliveryType]);
-
-  const selectedOfficeIdRef = useRef<string | null>(selectedOfficeId);
-  selectedOfficeIdRef.current = selectedOfficeId;
-
-  // Auto-select matching ZR EXPRESS office when wilaya/commune changes
-  useEffect(() => {
-    if (wilayaOffices.length === 0 || manualDeskMode) return;
-
-    const communeMatch = commune
-      ? wilayaOffices.find((o) => doesOfficeMatchCommune(o, commune, communes))
-      : undefined;
-
-    if (communeMatch) {
-      setSelectedOfficeId(communeMatch.id);
-      setDeskName(formatOfficeLabel(communeMatch));
-      return;
-    }
-
-    const currentId = selectedOfficeIdRef.current;
-    const currentStillValid = currentId
-      ? wilayaOffices.find((o) => o.id === currentId)
-      : undefined;
-
-    if (currentStillValid) return;
-
-    if (wilayaOffices.length === 1) {
-      setSelectedOfficeId(wilayaOffices[0].id);
-      setDeskName(formatOfficeLabel(wilayaOffices[0]));
-    } else {
-      setSelectedOfficeId(null);
-      setDeskName('');
-    }
-  }, [wilayaCode, wilayaOffices, commune, communes, manualDeskMode]);
-
-  const allActiveOfficesByWilaya = useMemo(() => {
-    const q = normalizeLocationText(officesModalQuery);
-    const activeAll = getAllZrOffices(settings).filter((o) => o.active !== false);
-    const enabledCodes = new Set(enabledRates.map((r) => Number(r.wilaya_code)));
-
-    return enabledRates
-      .map((rate) => {
-        const mode = resolveWilayaDeliveryMode(settings, rate.wilaya_code);
-        const wOffices = activeAll.filter((o) => Number(o.wilaya_code) === Number(rate.wilaya_code));
-        return { rate, mode, offices: wOffices };
-      })
-      .filter((entry) => {
-        if (!enabledCodes.has(Number(entry.rate.wilaya_code))) return false;
-        if (!q) return true;
-        const wilayaMatch =
-          normalizeLocationText(entry.rate.wilaya_name).includes(q) ||
-          String(entry.rate.wilaya_code).includes(q);
-        if (wilayaMatch) return true;
-        return entry.offices.some(
-          (o) =>
-            normalizeLocationText(o.name).includes(q) ||
-            normalizeLocationText(o.commune).includes(q) ||
-            normalizeLocationText(o.address || '').includes(q)
-        );
-      });
-  }, [settings, enabledRates, officesModalQuery]);
-
   const handleWilayaChange = (rawVal: string) => {
     const nextCode = rawVal ? Number(rawVal) : null;
     setWilayaCode(nextCode);
     setCommune('');
     setCommunes([]);
     setCommunesError(null);
+    setWilayaOffices([]);
+    setOfficesError(null);
     setSelectedOfficeId(null);
-    setManualDeskMode(false);
-    setDeskName('');
-    if (nextCode !== null) {
-      const nextMode = resolveWilayaDeliveryMode(settings, nextCode);
-      if (nextMode === 'home_only') setDeliveryType('home');
-      else if (nextMode === 'desk_only') setDeliveryType('desk');
-    }
+    setDeliveryType('home');
   };
 
-  const handleSelectDirectoryOffice = (rate: DeliveryRate, office: ZrOffice) => {
-    const mode = resolveWilayaDeliveryMode(settings, rate.wilaya_code);
-    setWilayaCode(rate.wilaya_code);
-    if (mode !== 'home_only') {
-      setDeliveryType('desk');
-      setCommune('');
+  const handleSelectHome = () => {
+    setDeliveryType('home');
+    setSelectedOfficeId(null);
+  };
+
+  const handleSelectDesk = () => {
+    if (!canUseDesk) return;
+    setDeliveryType('desk');
+    if (wilayaOffices.length === 1) {
+      setSelectedOfficeId(wilayaOffices[0].id);
     } else {
-      setDeliveryType('home');
-      setCommune(office.commune);
+      setSelectedOfficeId(null);
     }
-    setManualDeskMode(false);
-    setSelectedOfficeId(office.id);
-    setDeskName(formatOfficeLabel(office));
-    setOfficesModalOpen(false);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -355,13 +342,6 @@ export default function OrderFormSection({
 
     const cleanName = customerName.trim();
     const cleanPhone = phone.replace(/\s+/g, '').trim();
-    const selectedOffice = selectedOfficeId
-      ? wilayaOffices.find((o) => o.id === selectedOfficeId)
-      : undefined;
-    const finalCommune =
-      deliveryType === 'desk'
-        ? selectedOffice?.commune || deskName.trim() || selectedRate?.wilaya_name || 'مكتب ZR EXPRESS'
-        : commune.trim();
 
     if (cleanName.length < 3) {
       setErrorMsg('يرجى إدخال الاسم الكامل (3 أحرف على الأقل).');
@@ -371,32 +351,48 @@ export default function OrderFormSection({
       setErrorMsg('رقم الهاتف غير صحيح. يجب أن يبدأ بـ 05 أو 06 أو 07 ويتكون من 10 أرقام.');
       return;
     }
+
     if (!hideDelivery) {
       if (wilayaCode === null || !selectedRate) {
         setErrorMsg('يرجى اختيار الولاية.');
         return;
       }
-      if (deliveryType === 'home' && !finalCommune) {
-        setErrorMsg('يرجى اختيار أو كتابة البلدية.');
-        return;
-      }
-      if (deliveryType === 'home' && address.trim().length < 4) {
-        setErrorMsg('يرجى إدخال العنوان الكامل للتوصيل إلى المنزل.');
-        return;
-      }
-      if (deliveryType === 'desk' && deskName.trim().length < 2) {
-        setErrorMsg(
-          wilayaOffices.length > 0 && !manualDeskMode
-            ? 'يرجى اختيار مكتب ZR EXPRESS المتاح.'
-            : 'يرجى كتابة اسم مكتب أو وكالة ZR EXPRESS.'
-        );
-        return;
+      if (deliveryType === 'home') {
+        if (!commune.trim()) {
+          setErrorMsg('يرجى اختيار أو كتابة البلدية.');
+          return;
+        }
+        if (address.trim().length < 4) {
+          setErrorMsg('يرجى إدخال العنوان الكامل للتوصيل إلى المنزل.');
+          return;
+        }
+      } else {
+        if (officesError) {
+          setErrorMsg(officesError);
+          return;
+        }
+        if (!canUseDesk) {
+          setErrorMsg('التوصيل إلى المكتب غير متوفر في هذه الولاية');
+          return;
+        }
+        if (!selectedOffice) {
+          setErrorMsg('يرجى اختيار مكتب ZR EXPRESS من القائمة.');
+          return;
+        }
       }
     }
 
     const fallbackWilayaCode = Number(
       enabledRates[0]?.wilaya_code ?? wilayasList[0]?.wilaya_code ?? 16
     );
+    const finalCommune =
+      deliveryType === 'desk' && selectedOffice
+        ? selectedOffice.commune || commune.trim() || selectedRate?.wilaya_name || ''
+        : commune.trim();
+    const finalAddress =
+      deliveryType === 'desk' && selectedOffice
+        ? selectedOffice.address || selectedOffice.name
+        : address.trim();
 
     setSubmitting(true);
     try {
@@ -406,13 +402,9 @@ export default function OrderFormSection({
         phone: cleanPhone,
         wilaya_code: hideDelivery ? fallbackWilayaCode : Number(selectedRate!.wilaya_code),
         commune: hideDelivery ? 'غير محدد' : finalCommune,
-        address: hideDelivery
-          ? 'طلب مخصص — بدون بيانات توصيل'
-          : deliveryType === 'home'
-            ? address.trim()
-            : deskName.trim(),
+        address: hideDelivery ? 'طلب مخصص — بدون بيانات توصيل' : finalAddress,
         delivery_type: hideDelivery ? 'home' : deliveryType,
-        desk_name: !hideDelivery && deliveryType === 'desk' ? deskName.trim() : undefined,
+        office_id: !hideDelivery && deliveryType === 'desk' ? selectedOffice!.id : undefined,
         notes: combinedNotes || undefined,
         coupon_code: appliedCoupon?.valid ? appliedCoupon.code : undefined,
         items: isCustom
@@ -447,13 +439,12 @@ export default function OrderFormSection({
           wilaya_code: hideDelivery ? fallbackWilayaCode : Number(selectedRate!.wilaya_code),
           wilaya_name: hideDelivery ? undefined : selectedRate?.wilaya_name,
           commune: hideDelivery ? undefined : finalCommune,
-          address: hideDelivery
-            ? undefined
-            : deliveryType === 'home'
-              ? address.trim()
-              : deskName.trim(),
+          address: hideDelivery ? undefined : finalAddress,
           delivery_type: hideDelivery ? 'home' : deliveryType,
-          desk_name: !hideDelivery && deliveryType === 'desk' ? deskName.trim() : undefined,
+          desk_name:
+            !hideDelivery && deliveryType === 'desk' && selectedOffice
+              ? selectedOffice.name
+              : undefined,
           hide_delivery: hideDelivery,
           notes: combinedNotes || undefined,
           coupon_code: appliedCoupon?.valid ? appliedCoupon.code : undefined,
@@ -509,7 +500,11 @@ export default function OrderFormSection({
           تم تسجيل طلبك بنجاح!
         </h3>
         <p className="font-arabic text-sm text-slate-600 mt-2 max-w-sm">
-          شكراً لتعاملك مع <span className="font-latin text-[#00AEEF]">{settings.store_name || 'MUGIWARA STORE'}</span>.{' '}
+          شكراً لتعاملك مع{' '}
+          <span className="font-latin text-[#00AEEF]">
+            {settings.store_name || 'MUGIWARA STORE'}
+          </span>
+          .{' '}
           {hideDelivery || isCustom
             ? 'سنتصل بك قريباً لتأكيد تفاصيل طلبك المخصص.'
             : 'سنتصل بك قريباً لتأكيد طلبك وشحنه عبر ZR EXPRESS.'}
@@ -523,7 +518,10 @@ export default function OrderFormSection({
           {!isCustom && effectiveItems.length > 0 && (
             <div className="mt-3 pt-2.5 border-t border-[#8ED8F8]/50 space-y-1.5 text-right">
               {effectiveItems.map((it, idx) => (
-                <div key={`${it.product_id || it.kind || 's'}-${idx}`} className="text-[11px] text-slate-700">
+                <div
+                  key={`${it.product_id || it.kind || 's'}-${idx}`}
+                  className="text-[11px] text-slate-700"
+                >
                   <div className="flex items-center justify-between gap-2">
                     <span dir="ltr" className="font-latin text-slate-900 truncate">
                       {it.name || 'Product'}
@@ -533,14 +531,18 @@ export default function OrderFormSection({
                     </span>
                   </div>
                   {(it.type_name || it.size) && (
-                    <p dir="ltr" className="font-latin text-[10px] uppercase text-slate-500 text-right truncate">
+                    <p
+                      dir="ltr"
+                      className="font-latin text-[10px] uppercase text-slate-500 text-right truncate"
+                    >
                       {[it.type_name, it.size].filter(Boolean).join(' · ')}
                     </p>
                   )}
                   {it.kind === 'puzzle' && it.puzzle_summary && (
                     <p className="font-arabic text-[10.5px] text-[#1B5870]">
                       {it.puzzle_summary.cellCount} سداسي
-                      {it.puzzle_summary.customCount > 0 && ` (${it.puzzle_summary.customCount} خاصة)`}
+                      {it.puzzle_summary.customCount > 0 &&
+                        ` (${it.puzzle_summary.customCount} خاصة)`}
                     </p>
                   )}
                 </div>
@@ -578,14 +580,6 @@ export default function OrderFormSection({
             <span className="font-arabic text-xs text-[#1B5870]">
               التوصيل السريع عبر <strong className="font-latin">ZR EXPRESS</strong>
             </span>
-            <button
-              type="button"
-              onClick={() => setOfficesModalOpen(true)}
-              className="inline-flex items-center gap-1 rounded-full bg-white border border-[#8ED8F8] px-2.5 py-0.5 font-arabic text-[10.5px] font-bold text-[#00AEEF] hover:bg-[#F0F9FE] cursor-pointer"
-            >
-              <Building2 className="h-3 w-3" />
-              <span>المكاتب المتاحة</span>
-            </button>
           </div>
           <div className="flex items-center gap-1.5 text-[#2DBE3C]">
             <Banknote className="h-4 w-4" />
@@ -602,7 +596,10 @@ export default function OrderFormSection({
               {initialItems[0].name}
             </p>
             {(initialItems[0].type_name || initialItems[0].size) && (
-              <p dir="ltr" className="mt-0.5 font-latin text-[10.5px] uppercase text-slate-500 text-right truncate">
+              <p
+                dir="ltr"
+                className="mt-0.5 font-latin text-[10.5px] uppercase text-slate-500 text-right truncate"
+              >
                 {[initialItems[0].type_name, initialItems[0].size].filter(Boolean).join(' · ')}
               </p>
             )}
@@ -680,234 +677,236 @@ export default function OrderFormSection({
         </div>
       </div>
 
-      {/* Wilaya + Commune + Delivery Type + Address (hidden when hideDelivery is true) */}
+      {/* Wilaya + Commune + Delivery Type + Address / ZR Office Picker */}
       {!hideDelivery && (
-      <>
-      {/* Wilaya + Commune (hidden when desk delivery is selected) */}
-      <div className={`grid grid-cols-1 gap-3 ${deliveryType === 'home' ? 'sm:grid-cols-2' : ''}`}>
-        <div>
-          <label className="block font-arabic text-xs text-slate-700 mb-1">
-            الولاية <span className="text-red-500">*</span>
-          </label>
-          <select
-            required
-            value={wilayaCode ?? ''}
-            onChange={(e) => handleWilayaChange(e.target.value)}
-            className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-white px-3 py-2 font-arabic text-sm text-slate-900 focus:border-[#00AEEF] focus:outline-none"
-          >
-            <option value="">اختر الولاية...</option>
-            {enabledRates.map((rate) => (
-              <option key={rate.wilaya_code} value={rate.wilaya_code}>
-                {rate.wilaya_code} - {rate.wilaya_name}
-              </option>
-            ))}
-          </select>
-        </div>
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-arabic text-xs text-slate-700 mb-1">
+                الولاية <span className="text-red-500">*</span>
+              </label>
+              <select
+                required
+                value={wilayaCode ?? ''}
+                onChange={(e) => handleWilayaChange(e.target.value)}
+                className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-white px-3 py-2 font-arabic text-sm text-slate-900 focus:border-[#00AEEF] focus:outline-none"
+              >
+                <option value="">اختر الولاية...</option>
+                {enabledRates.map((rate) => (
+                  <option key={rate.wilaya_code} value={rate.wilaya_code}>
+                    {rate.wilaya_code} - {rate.wilaya_name}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-        {deliveryType === 'home' && (
-          <div>
-            <label className="block font-arabic text-xs text-slate-700 mb-1">
-              البلدية <span className="text-red-500">*</span>
-            </label>
-            <CommuneCombobox
-              wilayaCode={wilayaCode}
-              communes={communes}
-              loading={communesLoading}
-              error={communesError}
-              value={commune}
-              onChange={setCommune}
-              officeCommunes={wilayaOffices.map((o) => o.commune)}
-            />
-          </div>
-        )}
-      </div>
-
-      {/* Delivery Type */}
-      <div>
-        <div className="flex items-center justify-between gap-2 mb-1.5">
-          <label className="block font-arabic text-xs text-slate-700">
-            نوع التوصيل
-          </label>
-          {wilayaCode !== null && wilayaDeliveryMode !== 'both' && (
-            <span className="font-arabic text-[11px] font-bold text-[#00AEEF]">
-              {WILAYA_DELIVERY_MODE_LABELS[wilayaDeliveryMode]}
-            </span>
-          )}
-        </div>
-
-        <div className={`grid gap-2.5 ${wilayaDeliveryMode === 'both' ? 'grid-cols-2' : 'grid-cols-1'}`}>
-          {wilayaDeliveryMode !== 'desk_only' && (
-            <button
-              type="button"
-              onClick={() => setDeliveryType('home')}
-              className={`min-h-[48px] rounded-xl border p-2.5 text-center transition-all cursor-pointer ${
-                deliveryType === 'home'
-                  ? 'border-[#00AEEF] bg-[#EBF7FD] text-[#1B5870] shadow-xs'
-                  : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
-              }`}
-            >
-              <div className="font-arabic text-xs sm:text-sm">توصيل إلى المنزل</div>
-              <div dir="ltr" className="font-latin text-xs mt-0.5 text-[#00AEEF] tabular-nums">
-                {selectedRate ? `${selectedRate.home_price} ${currency}` : '--'}
-              </div>
-            </button>
-          )}
-
-          {wilayaDeliveryMode !== 'home_only' && (
-            <button
-              type="button"
-              onClick={() => {
-                setDeliveryType('desk');
-                setCommune('');
-              }}
-              className={`min-h-[48px] rounded-xl border p-2.5 text-center transition-all cursor-pointer ${
-                deliveryType === 'desk'
-                  ? 'border-[#00AEEF] bg-[#EBF7FD] text-[#1B5870] shadow-xs'
-                  : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
-              }`}
-            >
-              <div className="font-arabic text-xs sm:text-sm">
-                توصيل إلى مكتب ZR EXPRESS
-                {wilayaCode !== null && wilayaOffices.length > 0 && (
-                  <span className="mr-1 text-[10.5px] font-bold text-[#00AEEF]">
-                    ({wilayaOffices.length} متاح)
-                  </span>
+            <div>
+              <label className="block font-arabic text-xs text-slate-700 mb-1">
+                البلدية{' '}
+                {deliveryType === 'home' ? (
+                  <span className="text-red-500">*</span>
+                ) : (
+                  <span className="text-[11px] text-slate-400">(اختياري لترتيب المكاتب)</span>
                 )}
-              </div>
-              <div dir="ltr" className="font-latin text-xs mt-0.5 text-[#00AEEF] tabular-nums">
-                {selectedRate ? `${selectedRate.desk_price} ${currency}` : '--'}
-              </div>
-            </button>
-          )}
-        </div>
-      </div>
+              </label>
+              <CommuneCombobox
+                wilayaCode={wilayaCode}
+                communes={communes}
+                loading={communesLoading}
+                error={communesError}
+                value={commune}
+                onChange={setCommune}
+                officeCommunes={wilayaOffices.map((o) => o.commune)}
+              />
+            </div>
+          </div>
 
-      {/* Address or ZR EXPRESS Office Picker */}
-      {deliveryType === 'home' ? (
-        <div>
-          <label className="block font-arabic text-xs text-slate-700 mb-1">
-            العنوان الكامل <span className="text-red-500">*</span>
-          </label>
-          <input
-            type="text"
-            required
-            value={address}
-            onChange={(e) => setAddress(e.target.value)}
-            placeholder="الحي، الشارع، رقم العمارة..."
-            className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-white px-3 py-2 font-arabic text-sm text-slate-900 focus:border-[#00AEEF] focus:outline-none"
-          />
-        </div>
-      ) : (
-        <div className="space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <label className="block font-arabic text-xs text-slate-700">
-              اختر مكتب ZR EXPRESS المتاح <span className="text-red-500">*</span>
+          {/* Delivery Type */}
+          <div>
+            <label className="block font-arabic text-xs text-slate-700 mb-1.5">
+              نوع التوصيل
             </label>
-            {wilayaOffices.length > 0 && (
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <button
                 type="button"
-                onClick={() => {
-                  setManualDeskMode((prev) => {
-                    const next = !prev;
-                    if (next) {
-                      setSelectedOfficeId(null);
-                      setDeskName('');
-                    }
-                    return next;
-                  });
-                }}
-                className="font-arabic text-[11px] text-[#00AEEF] hover:underline cursor-pointer"
+                onClick={handleSelectHome}
+                className={`min-h-[48px] rounded-xl border px-3 py-2.5 text-center transition-all cursor-pointer ${
+                  deliveryType === 'home'
+                    ? 'border-[#00AEEF] bg-[#EBF7FD] text-[#1B5870] shadow-xs'
+                    : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                }`}
               >
-                {manualDeskMode ? 'الاختيار من قائمة المكاتب' : 'مكتب آخر غير مدرج؟'}
+                <div className="font-arabic text-xs sm:text-sm font-semibold">
+                  <span>توصيل إلى المنزل</span>
+                  {selectedRate && (
+                    <>
+                      <span> · </span>
+                      <span
+                        dir="ltr"
+                        className={`font-latin tabular-nums ${
+                          isFreeDelivery ? 'text-[#2DBE3C]' : 'text-[#00AEEF]'
+                        }`}
+                      >
+                        {isFreeDelivery ? 'مجاني' : `${selectedRate.home_price} ${currency}`}
+                      </span>
+                    </>
+                  )}
+                </div>
               </button>
+
+              {wilayaCode !== null && hasDeskRate && officesLoading ? (
+                <div
+                  aria-label="جاري التحقق من توفر المكاتب"
+                  className="min-h-[48px] rounded-xl border border-slate-200 bg-slate-100 px-3 py-2.5 flex items-center justify-center animate-pulse"
+                >
+                  <div className="h-3.5 w-36 rounded bg-slate-200" />
+                </div>
+              ) : wilayaCode === null || canUseDesk ? (
+                <button
+                  type="button"
+                  disabled={wilayaCode === null}
+                  onClick={handleSelectDesk}
+                  className={`min-h-[48px] rounded-xl border px-3 py-2.5 text-center transition-all ${
+                    wilayaCode === null
+                      ? 'border-slate-200 bg-slate-50 text-slate-400 cursor-not-allowed'
+                      : deliveryType === 'desk'
+                        ? 'border-[#00AEEF] bg-[#EBF7FD] text-[#1B5870] shadow-xs cursor-pointer'
+                        : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 cursor-pointer'
+                  }`}
+                >
+                  <div className="font-arabic text-xs sm:text-sm font-semibold">
+                    <span>توصيل إلى مكتب ZR EXPRESS</span>
+                    {selectedRate && (
+                      <>
+                        <span> · </span>
+                        <span
+                          dir="ltr"
+                          className={`font-latin tabular-nums ${
+                            isFreeDelivery ? 'text-[#2DBE3C]' : 'text-[#00AEEF]'
+                          }`}
+                        >
+                          {isFreeDelivery ? 'مجاني' : `${selectedRate.desk_price} ${currency}`}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled
+                  className="min-h-[48px] rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 text-center text-slate-400 cursor-not-allowed"
+                >
+                  <div className="font-arabic text-xs font-semibold">
+                    توصيل إلى مكتب ZR EXPRESS
+                  </div>
+                  <div className="font-arabic text-[10.5px] text-slate-500 mt-0.5">
+                    {officesError
+                      ? 'تعذر التحقق من المكاتب'
+                      : 'التوصيل إلى المكتب غير متوفر في هذه الولاية'}
+                  </div>
+                </button>
+              )}
+            </div>
+
+            {wilayaCode !== null && officesError && (
+              <div className="mt-2 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-red-700">
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span className="font-arabic text-xs">{officesError}</span>
+              </div>
             )}
           </div>
 
-          {wilayaCode === null ? (
-            <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 py-3 text-center font-arabic text-xs text-slate-500">
-              يرجى اختيار الولاية أولاً لعرض مكاتب ZR EXPRESS المتاحة فيها
-            </div>
-          ) : wilayaOffices.length > 0 && !manualDeskMode ? (
-            <div className="max-h-56 overflow-y-auto space-y-1.5 rounded-xl border border-slate-200 bg-slate-50/70 p-2">
-              {sortedWilayaOffices.map((office) => {
-                const isSelected = selectedOfficeId === office.id;
-                const isInCommune = Boolean(
-                  commune && doesOfficeMatchCommune(office, commune, communes)
-                );
-                return (
-                  <button
-                    key={office.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedOfficeId(office.id);
-                      setDeskName(formatOfficeLabel(office));
-                    }}
-                    className={`w-full rounded-xl border p-2.5 text-right transition flex items-start justify-between gap-2 cursor-pointer ${
-                      isSelected
-                        ? 'border-[#00AEEF] bg-[#EBF7FD] shadow-xs'
-                        : 'border-slate-200 bg-white hover:border-[#8ED8F8]'
-                    }`}
-                  >
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-arabic text-xs sm:text-sm font-bold text-[#1B5870]">
-                          {office.name}
-                        </span>
-                        <span className="inline-flex items-center gap-0.5 rounded-md bg-slate-100 px-1.5 py-0.5 font-arabic text-[10px] text-slate-700">
-                          <MapPin className="h-2.5 w-2.5 text-[#00AEEF]" />
-                          <span>{office.commune}</span>
-                        </span>
-                        {isInCommune && (
-                          <span className="rounded-md bg-[#2DBE3C]/15 px-1.5 py-0.5 font-arabic text-[10px] font-bold text-[#2DBE3C]">
-                            في بلديتك
-                          </span>
-                        )}
-                      </div>
-                      {office.address && (
-                        <p className="font-arabic text-[11px] text-slate-500">
-                          {office.address}
-                        </p>
-                      )}
-                      {office.phone && (
-                        <p dir="ltr" className="font-latin text-[11px] text-[#00AEEF] text-right inline-flex items-center gap-1">
-                          <Phone className="h-3 w-3" />
-                          <span>{office.phone}</span>
-                        </p>
-                      )}
-                    </div>
-                    <div
-                      className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border ${
-                        isSelected
-                          ? 'border-[#00AEEF] bg-[#00AEEF] text-white'
-                          : 'border-slate-300 bg-white'
-                      }`}
-                    >
-                      {isSelected && <Check className="h-3 w-3" />}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="space-y-1">
-              {wilayaOffices.length === 0 && (
-                <p className="font-arabic text-[11px] text-slate-500">
-                  اكتب اسم مكتب أو وكالة ZR EXPRESS في هذه الولاية:
-                </p>
-              )}
+          {/* Home Address OR ZR EXPRESS Office Picker + Summary Card */}
+          {deliveryType === 'home' ? (
+            <div>
+              <label className="block font-arabic text-xs text-slate-700 mb-1">
+                العنوان الكامل <span className="text-red-500">*</span>
+              </label>
               <input
                 type="text"
                 required
-                value={deskName}
-                onChange={(e) => setDeskName(e.target.value)}
-                placeholder="مثال: مكتب باب الزوار / مكتب وهران..."
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                placeholder="الحي، الشارع، رقم العمارة..."
                 className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-white px-3 py-2 font-arabic text-sm text-slate-900 focus:border-[#00AEEF] focus:outline-none"
               />
             </div>
+          ) : (
+            <div className="space-y-2.5">
+              <label className="block font-arabic text-xs text-slate-700">
+                مكتب ZR EXPRESS <span className="text-red-500">*</span>
+              </label>
+
+              <OfficePicker
+                wilayaCode={wilayaCode}
+                offices={wilayaOffices}
+                loading={officesLoading}
+                error={officesError}
+                selectedOfficeId={selectedOfficeId}
+                selectedCommune={commune}
+                communesList={communes}
+                onSelect={(office) => setSelectedOfficeId(office.id)}
+              />
+
+              {selectedOffice && (
+                <div className="rounded-2xl border border-[#8ED8F8] bg-[#F0F9FE] p-3 space-y-1.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-latin text-xs sm:text-sm font-bold text-[#1B5870]">
+                        {selectedOffice.name}
+                      </p>
+                      {selectedOffice.name_ar && (
+                        <p className="font-arabic text-xs text-[#1B5870]/85">
+                          {selectedOffice.name_ar}
+                        </p>
+                      )}
+                    </div>
+                    {selectedOffice.postal_code && (
+                      <span
+                        dir="ltr"
+                        className="shrink-0 rounded-md bg-white border border-[#8ED8F8] px-2 py-0.5 font-latin text-[11px] font-semibold text-[#1B5870] tabular-nums"
+                      >
+                        {selectedOffice.postal_code}
+                      </span>
+                    )}
+                  </div>
+
+                  {(selectedOffice.address || selectedOffice.commune) && (
+                    <p className="font-arabic text-xs text-slate-600 flex items-start gap-1.5">
+                      <MapPin className="h-3.5 w-3.5 text-[#00AEEF] shrink-0 mt-0.5" />
+                      <span>
+                        {selectedOffice.address
+                          ? `${selectedOffice.commune} — ${selectedOffice.address}`
+                          : selectedOffice.commune}
+                      </span>
+                    </p>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    {selectedOffice.hours && (
+                      <span className="inline-flex items-center gap-1 font-latin text-[11px] text-slate-600">
+                        <Clock className="h-3.5 w-3.5 text-[#00AEEF]" />
+                        <span>{selectedOffice.hours}</span>
+                      </span>
+                    )}
+                    {selectedOffice.phone && (
+                      <a
+                        href={`tel:${selectedOffice.phone}`}
+                        dir="ltr"
+                        className="inline-flex items-center gap-1 rounded-lg bg-white border border-[#8ED8F8] px-2.5 py-1 font-latin text-xs font-semibold text-[#00AEEF] hover:bg-[#EBF7FD]"
+                      >
+                        <Phone className="h-3.5 w-3.5" />
+                        <span>{selectedOffice.phone}</span>
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
           )}
-        </div>
-      )}
-      </>
+        </>
       )}
 
       {/* Notes */}
@@ -978,88 +977,128 @@ export default function OrderFormSection({
 
       {/* Summary */}
       {!(hideDelivery && isCustom) && (
-      <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 space-y-2">
-        {!isCustom && !allowQtyEdit && effectiveItems.length > 0 && (
-          <div className="space-y-1.5 pb-2 border-b border-slate-200/80">
-            {effectiveItems.map((it, idx) => (
-              <div key={`${it.product_id || it.kind || 'item'}-${it.color || ''}-${it.type_id || ''}-${it.size || idx}`} className="flex items-start justify-between gap-2 text-[11px] text-slate-600">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span dir="ltr" className="font-latin text-slate-800 truncate">{it.name || 'Product'}</span>
-                    <span className="font-latin text-slate-400">×{it.qty}</span>
-                    {(it.color_ar || it.color) && (
-                      <span className="inline-flex items-center gap-1 font-arabic text-slate-600 shrink-0">
-                        {it.color_hex && (
-                          <span
-                            className="inline-block h-2.5 w-2.5 rounded-full border border-slate-300"
-                            style={{ backgroundColor: it.color_hex }}
-                          />
-                        )}
-                        ({it.color_ar || it.color})
+        <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 space-y-2">
+          {!isCustom && !allowQtyEdit && effectiveItems.length > 0 && (
+            <div className="space-y-1.5 pb-2 border-b border-slate-200/80">
+              {effectiveItems.map((it, idx) => (
+                <div
+                  key={`${it.product_id || it.kind || 'item'}-${it.color || ''}-${it.type_id || ''}-${it.size || idx}`}
+                  className="flex items-start justify-between gap-2 text-[11px] text-slate-600"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span dir="ltr" className="font-latin text-slate-800 truncate">
+                        {it.name || 'Product'}
                       </span>
+                      <span className="font-latin text-slate-400">×{it.qty}</span>
+                      {(it.color_ar || it.color) && (
+                        <span className="inline-flex items-center gap-1 font-arabic text-slate-600 shrink-0">
+                          {it.color_hex && (
+                            <span
+                              className="inline-block h-2.5 w-2.5 rounded-full border border-slate-300"
+                              style={{ backgroundColor: it.color_hex }}
+                            />
+                          )}
+                          ({it.color_ar || it.color})
+                        </span>
+                      )}
+                    </div>
+                    {it.kind === 'puzzle' && it.puzzle_summary && (
+                      <p className="font-arabic text-[10.5px] text-[#1B5870] mt-0.5">
+                        <strong className="font-latin">{it.puzzle_summary.cellCount}</strong> سداسي
+                        {it.puzzle_summary.customCount > 0 && (
+                          <span> ({it.puzzle_summary.customCount} خاصة)</span>
+                        )}
+                        {it.puzzle_summary.discountPercent > 0 && (
+                          <span className="text-[#E03A3E]">
+                            {' '}
+                            · خصم {it.puzzle_summary.discountPercent}%
+                          </span>
+                        )}
+                      </p>
+                    )}
+                    {(it.type_name || it.size) && (
+                      <p
+                        dir="ltr"
+                        className="font-latin text-[10px] uppercase text-slate-500 text-right truncate"
+                      >
+                        {[it.type_name, it.size].filter(Boolean).join(' · ')}
+                      </p>
                     )}
                   </div>
-                  {it.kind === 'puzzle' && it.puzzle_summary && (
-                    <p className="font-arabic text-[10.5px] text-[#1B5870] mt-0.5">
-                      <strong className="font-latin">{it.puzzle_summary.cellCount}</strong> سداسي
-                      {it.puzzle_summary.customCount > 0 && (
-                        <span> ({it.puzzle_summary.customCount} خاصة)</span>
-                      )}
-                      {it.puzzle_summary.discountPercent > 0 && (
-                        <span className="text-[#E03A3E]"> · خصم {it.puzzle_summary.discountPercent}%</span>
-                      )}
-                    </p>
-                  )}
-                  {(it.type_name || it.size) && (
-                    <p dir="ltr" className="font-latin text-[10px] uppercase text-slate-500 text-right truncate">
-                      {[it.type_name, it.size].filter(Boolean).join(' · ')}
-                    </p>
-                  )}
+                  <span
+                    dir="ltr"
+                    className="font-latin text-sm font-bold text-slate-900 tabular-nums shrink-0"
+                  >
+                    {(it.price || 0) * it.qty} {currency}
+                  </span>
                 </div>
-                <span dir="ltr" className="font-latin text-sm font-bold text-slate-900 tabular-nums shrink-0">
-                  {(it.price || 0) * it.qty} {currency}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-        {!isCustom && (
-          <div className="flex items-center justify-between text-xs text-slate-600">
-            <span className="font-arabic">سعر المنتجات ({effectiveItems.reduce((s, i) => s + i.qty, 0)})</span>
-            <span dir="ltr" className="font-latin text-sm font-bold text-slate-900 tabular-nums">
-              {subtotal} {currency}
-            </span>
-          </div>
-        )}
-        {couponDiscount > 0 && (
-          <div className="flex items-center justify-between text-xs text-[#2DBE3C]">
-            <span className="font-arabic">الخصم ({appliedCoupon?.code})</span>
-            <span dir="ltr" className="font-latin text-sm font-bold tabular-nums">
-              -{couponDiscount} {currency}
-            </span>
-          </div>
-        )}
-        {!hideDelivery && (
-          <div className="flex items-center justify-between text-xs text-slate-600">
-            <span className="font-arabic">سعر التوصيل (تقديري)</span>
-            {isFreeDelivery ? (
-              <span className="font-arabic text-[#2DBE3C]">توصيل مجاني!</span>
-            ) : (
-              <span dir="ltr" className="font-latin text-sm font-bold text-slate-900 tabular-nums">
-                {deliveryFee} {currency}
+              ))}
+            </div>
+          )}
+
+          {!isCustom && (
+            <div className="flex items-center justify-between text-xs text-slate-600">
+              <span className="font-arabic">
+                سعر المنتجات ({effectiveItems.reduce((s, i) => s + i.qty, 0)})
               </span>
-            )}
-          </div>
-        )}
-        {!isCustom && (
-          <div className="border-t border-slate-200 pt-2 flex items-center justify-between">
-            <span className="font-arabic text-base font-bold text-slate-900">المجموع الكلي</span>
-            <span dir="ltr" className="font-latin text-2xl font-extrabold text-[#E03A3E] tabular-nums">
-              {estimatedTotal} {currency}
-            </span>
-          </div>
-        )}
-      </div>
+              <span dir="ltr" className="font-latin text-sm font-bold text-slate-900 tabular-nums">
+                {subtotal} {currency}
+              </span>
+            </div>
+          )}
+
+          {couponDiscount > 0 && (
+            <div className="flex items-center justify-between text-xs text-[#2DBE3C]">
+              <span className="font-arabic">الخصم ({appliedCoupon?.code})</span>
+              <span dir="ltr" className="font-latin text-sm font-bold tabular-nums">
+                -{couponDiscount} {currency}
+              </span>
+            </div>
+          )}
+
+          {!hideDelivery && (
+            <div className="space-y-0.5">
+              <div className="flex items-center justify-between text-xs text-slate-600">
+                <span className="font-arabic">
+                  {deliveryType === 'desk'
+                    ? 'التوصيل (مكتب ZR EXPRESS)'
+                    : 'التوصيل (إلى المنزل)'}
+                </span>
+                {isFreeDelivery ? (
+                  <span className="font-arabic font-bold text-[#2DBE3C]">مجاني</span>
+                ) : (
+                  <span
+                    dir="ltr"
+                    className="font-latin text-sm font-bold text-slate-900 tabular-nums"
+                  >
+                    {deliveryFee} {currency}
+                  </span>
+                )}
+              </div>
+              {deliveryType === 'desk' && selectedOffice && (
+                <p className="font-latin text-[11px] text-[#1B5870] flex items-center gap-1">
+                  <Building2 className="h-3 w-3 text-[#00AEEF] shrink-0" />
+                  <span>{selectedOffice.name}</span>
+                </p>
+              )}
+            </div>
+          )}
+
+          {!isCustom && (
+            <div className="border-t border-slate-200 pt-2 flex items-center justify-between">
+              <span className="font-arabic text-base font-bold text-slate-900">
+                المجموع الكلي
+              </span>
+              <span
+                dir="ltr"
+                className="font-latin text-2xl font-extrabold text-[#E03A3E] tabular-nums"
+              >
+                {estimatedTotal} {currency}
+              </span>
+            </div>
+          )}
+        </div>
       )}
 
       {errorMsg && (
@@ -1069,7 +1108,11 @@ export default function OrderFormSection({
         </div>
       )}
 
-      <div className={secondaryAction ? 'grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-stretch' : ''}>
+      <div
+        className={
+          secondaryAction ? 'grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-stretch' : ''
+        }
+      >
         <button
           type="submit"
           disabled={submitting || uploadPending || submitBlocked}
@@ -1093,134 +1136,6 @@ export default function OrderFormSection({
 
         {secondaryAction}
       </div>
-
-      {/* Searchable ZR EXPRESS Offices Directory Modal */}
-      {!hideDelivery &&
-        officesModalOpen &&
-        typeof document !== 'undefined' &&
-        createPortal(
-          <div
-            dir="rtl"
-            className="fixed inset-0 z-[110] flex items-center justify-center bg-black/55 p-3 sm:p-4"
-            onClick={() => setOfficesModalOpen(false)}
-          >
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-xl max-h-[85vh] flex flex-col rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
-            >
-              <div className="flex items-center justify-between px-4 py-3 border-b border-slate-100 bg-[#F0F9FE]">
-                <div className="flex items-center gap-2">
-                  <Building2 className="h-5 w-5 text-[#00AEEF]" />
-                  <div>
-                    <h3 className="font-arabic text-sm sm:text-base font-bold text-[#1B5870]">
-                      مكاتب ZR EXPRESS المتاحة في الولايات والبلديات
-                    </h3>
-                    <p className="font-arabic text-[11px] text-slate-500">
-                      اضغط على أي مكتب لاختياره مباشرة في الطلب
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setOfficesModalOpen(false)}
-                  aria-label="إغلاق"
-                  className="flex h-9 w-9 items-center justify-center rounded-full bg-white border border-slate-200 text-slate-600 cursor-pointer"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-
-              <div className="p-3 border-b border-slate-100 bg-slate-50">
-                <div className="relative">
-                  <Search className="absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-                  <input
-                    type="text"
-                    value={officesModalQuery}
-                    onChange={(e) => setOfficesModalQuery(e.target.value)}
-                    placeholder="ابحث بالولاية، البلدية، أو اسم المكتب..."
-                    className="w-full min-h-[42px] rounded-xl border border-slate-200 bg-white pr-9 pl-3 py-2 font-arabic text-sm text-slate-900 focus:border-[#00AEEF] focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div className="flex-1 overflow-y-auto p-3 space-y-3">
-                {allActiveOfficesByWilaya.length === 0 ? (
-                  <p className="py-10 text-center font-arabic text-sm text-slate-400">
-                    لا توجد نتائج مطابقة لبحثك
-                  </p>
-                ) : (
-                  allActiveOfficesByWilaya.map(({ rate, mode, offices: wOffices }) => (
-                    <div
-                      key={rate.wilaya_code}
-                      className="rounded-2xl border border-slate-200 bg-white overflow-hidden"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3 py-2 border-b border-slate-100">
-                        <span className="font-arabic text-xs sm:text-sm font-bold text-[#1B5870]">
-                          {rate.wilaya_code} - {rate.wilaya_name}
-                        </span>
-                        <div className="flex items-center gap-1.5 text-[10.5px]">
-                          <span className="rounded-md bg-[#EBF7FD] px-2 py-0.5 font-arabic text-[#1B5870]">
-                            {WILAYA_DELIVERY_MODE_LABELS[mode]}
-                          </span>
-                          {mode !== 'home_only' && (
-                            <span dir="ltr" className="font-latin font-bold text-[#00AEEF] tabular-nums">
-                              {rate.desk_price} {currency}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      {mode === 'home_only' ? (
-                        <p className="px-3 py-2.5 font-arabic text-xs text-slate-500">
-                          هذه الولاية مفعّلة للتوصيل إلى المنزل فقط ({rate.home_price} {currency}).
-                        </p>
-                      ) : wOffices.length === 0 ? (
-                        <p className="px-3 py-2.5 font-arabic text-xs text-slate-400">
-                          لا توجد مكاتب مسجلة لهذه الولاية حالياً.
-                        </p>
-                      ) : (
-                        <div className="divide-y divide-slate-100">
-                          {wOffices.map((o) => (
-                            <button
-                              key={o.id}
-                              type="button"
-                              onClick={() => handleSelectDirectoryOffice(rate, o)}
-                              className="w-full px-3 py-2.5 text-right hover:bg-[#F0F9FE] transition flex items-center justify-between gap-2 cursor-pointer"
-                            >
-                              <div className="min-w-0 space-y-0.5">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="font-arabic text-xs font-bold text-slate-900">
-                                    {o.name}
-                                  </span>
-                                  <span className="inline-flex items-center gap-0.5 rounded bg-[#EBF7FD] px-1.5 py-0.5 font-arabic text-[10px] text-[#1B5870]">
-                                    <MapPin className="h-2.5 w-2.5 text-[#00AEEF]" />
-                                    <span>{o.commune}</span>
-                                  </span>
-                                </div>
-                                {o.address && (
-                                  <p className="font-arabic text-[11px] text-slate-500">{o.address}</p>
-                                )}
-                                {o.phone && (
-                                  <p dir="ltr" className="font-latin text-[11px] text-[#00AEEF] text-right">
-                                    {o.phone}
-                                  </p>
-                                )}
-                              </div>
-                              <span className="shrink-0 rounded-lg bg-[#00AEEF] px-2.5 py-1 font-arabic text-[11px] text-white">
-                                اختيار
-                              </span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
     </form>
   );
 }

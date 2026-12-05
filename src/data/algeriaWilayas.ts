@@ -92,10 +92,11 @@ export function buildDefaultDeliveryRates(): DeliveryRate[] {
     }
 
     return {
-      wilaya_code: w.code,
+      wilaya_code: codeNum,
       wilaya_name: `${w.code} - ${w.name_ar} (${w.name})`,
       home_price: home,
       desk_price: desk,
+      return_price: 0,
       enabled: true,
     };
   });

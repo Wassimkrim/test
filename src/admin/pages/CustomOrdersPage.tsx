@@ -17,11 +17,13 @@ import {
 } from '../utils/orderCustomImages';
 import {
   ORDER_STATUS_AR,
+  type DeliveryRate,
   type Order,
   type OrderStatus,
   type Product,
   type ProductType,
   type StoreSettings,
+  type ZrOffice,
 } from '../../types/store';
 
 const STATUSES: OrderStatus[] = [
@@ -37,6 +39,8 @@ interface CustomOrdersPageProps {
   orders: Order[];
   products: Product[];
   productTypes: ProductType[];
+  deliveryRates?: DeliveryRate[];
+  zrOffices?: ZrOffice[];
   settings: StoreSettings;
   selectedOrder: Order | null;
   onSelectOrder: (o: Order | null) => void;
@@ -47,6 +51,8 @@ export default function CustomOrdersPage({
   orders,
   products,
   productTypes,
+  deliveryRates = [],
+  zrOffices = [],
   settings,
   selectedOrder,
   onSelectOrder,
@@ -577,6 +583,8 @@ export default function CustomOrdersPage({
         selectedOrder={selectedOrder}
         products={products}
         productTypes={productTypes}
+        deliveryRates={deliveryRates}
+        zrOffices={zrOffices}
         settings={settings}
         onClose={() => onSelectOrder(null)}
         onUpdateSelected={onSelectOrder}

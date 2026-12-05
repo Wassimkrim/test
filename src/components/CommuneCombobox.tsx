@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Building2, AlertCircle, Check, ChevronDown, Search, X } from 'lucide-react';
 import type { CommuneItem } from '../services/communes';
-import { normalizeLocationText } from '../data/zrOfficesData';
+import { normalizeLocationText } from '../services/zrOffices';
 
 interface CommuneComboboxProps {
   wilayaCode: number | null;

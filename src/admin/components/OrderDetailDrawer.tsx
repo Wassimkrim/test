@@ -1,11 +1,12 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { MessageCircle, Phone, Printer, Trash2, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Building2, Clock, MapPin, MessageCircle, Phone, Printer, RotateCcw, Trash2, X } from 'lucide-react';
 import { DEFAULT_PUZZLE_CONFIG } from '../../data/demoData';
 import {
   deleteOrderAdmin,
   getSignedCustomDesignUrlMap,
   updateOrderAdmin,
 } from '../../services/adminService';
+import { fetchZrOfficeById } from '../../services/zrOffices';
 import {
   getOrderAllImageEntries,
   hasNoDeliveryDetails,
@@ -15,17 +16,21 @@ import PuzzleOrderDetail from './PuzzleOrderDetail';
 import { useAdminToast } from './Toast';
 import {
   ORDER_STATUS_AR,
+  type DeliveryRate,
   type Order,
   type OrderStatus,
   type Product,
   type ProductType,
   type StoreSettings,
+  type ZrOffice,
 } from '../../types/store';
 
 interface OrderDetailDrawerProps {
   selectedOrder: Order | null;
   products: Product[];
   productTypes: ProductType[];
+  deliveryRates?: DeliveryRate[];
+  zrOffices?: ZrOffice[];
   settings: StoreSettings;
   onClose: () => void;
   onUpdateSelected: (order: Order | null) => void;
@@ -45,6 +50,8 @@ export default function OrderDetailDrawer({
   selectedOrder,
   products,
   productTypes,
+  deliveryRates = [],
+  zrOffices = [],
   settings,
   onClose,
   onUpdateSelected,
@@ -59,6 +66,7 @@ export default function OrderDetailDrawer({
   const [loadingUrls, setLoadingUrls] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [fetchedOffice, setFetchedOffice] = useState<ZrOffice | null>(null);
 
   const currency = settings.currency_label || 'DA';
   const puzzleConfig = settings.puzzle_config || DEFAULT_PUZZLE_CONFIG;
@@ -100,6 +108,38 @@ export default function OrderDetailDrawer({
     setConfirmDelete(false);
     void loadSignedUrlsForOrder(selectedOrder, true);
   }, [selectedOrder, loadSignedUrlsForOrder]);
+
+  const officeFromList = useMemo(() => {
+    if (!selectedOrder || !selectedOrder.desk_office_id) return null;
+    return zrOffices.find((o) => o.id === selectedOrder.desk_office_id) || null;
+  }, [selectedOrder, zrOffices]);
+
+  useEffect(() => {
+    let active = true;
+    if (
+      !selectedOrder ||
+      selectedOrder.delivery_type !== 'desk' ||
+      !selectedOrder.desk_office_id ||
+      officeFromList
+    ) {
+      setFetchedOffice(null);
+      return;
+    }
+    fetchZrOfficeById(selectedOrder.desk_office_id).then((res) => {
+      if (active) setFetchedOffice(res);
+    });
+    return () => {
+      active = false;
+    };
+  }, [selectedOrder, officeFromList]);
+
+  const resolvedOffice = officeFromList || fetchedOffice;
+  const wilayaRate = useMemo(() => {
+    if (!selectedOrder) return undefined;
+    return deliveryRates.find(
+      (r) => Number(r.wilaya_code) === Number(selectedOrder.wilaya_code)
+    );
+  }, [selectedOrder, deliveryRates]);
 
   if (!selectedOrder) return null;
 
@@ -212,9 +252,61 @@ export default function OrderDetailDrawer({
                 {selectedOrder.wilaya_name} - {selectedOrder.commune} (
                 {selectedOrder.delivery_type === 'home' ? 'منزل' : 'مكتب ZR'})
               </p>
-              <p className="font-arabic text-xs text-slate-600">
-                {selectedOrder.address}
-              </p>
+              {selectedOrder.delivery_type === 'home' && selectedOrder.address && (
+                <p className="font-arabic text-xs text-slate-600">
+                  {selectedOrder.address}
+                </p>
+              )}
+              {selectedOrder.delivery_type === 'desk' &&
+                (resolvedOffice || selectedOrder.desk_name) && (
+                  <div className="rounded-xl border border-[#8ED8F8] bg-[#F0F9FE] p-2.5 space-y-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="font-latin text-xs font-bold text-[#1B5870] inline-flex items-center gap-1">
+                        <Building2 className="h-3.5 w-3.5 text-[#00AEEF] shrink-0" />
+                        <span>{resolvedOffice?.name || selectedOrder.desk_name}</span>
+                      </p>
+                      {resolvedOffice?.postal_code && (
+                        <span
+                          dir="ltr"
+                          className="rounded bg-white border border-[#8ED8F8] px-1.5 py-0.5 font-latin text-[10.5px] text-[#1B5870]"
+                        >
+                          {resolvedOffice.postal_code}
+                        </span>
+                      )}
+                    </div>
+                    {(resolvedOffice?.address || resolvedOffice?.commune) && (
+                      <p className="font-arabic text-[11px] text-slate-600 flex items-start gap-1">
+                        <MapPin className="h-3 w-3 text-[#00AEEF] shrink-0 mt-0.5" />
+                        <span>
+                          {resolvedOffice.address
+                            ? `${resolvedOffice.commune} — ${resolvedOffice.address}`
+                            : resolvedOffice.commune}
+                        </span>
+                      </p>
+                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                      {resolvedOffice?.hours && (
+                        <span
+                          dir="ltr"
+                          className="inline-flex items-center gap-1 font-latin text-[11px] text-slate-600"
+                        >
+                          <Clock className="h-3 w-3 text-[#00AEEF]" />
+                          <span>{resolvedOffice.hours}</span>
+                        </span>
+                      )}
+                      {resolvedOffice?.phone && (
+                        <a
+                          href={`tel:${resolvedOffice.phone}`}
+                          dir="ltr"
+                          className="inline-flex items-center gap-1 rounded-lg bg-white border border-[#8ED8F8] px-2 py-0.5 font-latin text-[11px] font-semibold text-[#00AEEF] hover:bg-[#EBF7FD]"
+                        >
+                          <Phone className="h-3 w-3" />
+                          <span>{resolvedOffice.phone}</span>
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                )}
             </>
           )}
           {selectedOrder.notes && (
@@ -362,6 +454,15 @@ export default function OrderDetailDrawer({
               </span>
             )}
           </div>
+          {selectedOrder.status === 'returned' && wilayaRate && (
+            <div className="flex items-center justify-between pt-1.5 border-t border-amber-200/80 text-amber-800">
+              <span className="inline-flex items-center gap-1 font-arabic text-xs font-bold">
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>تكلفة الإرجاع: {wilayaRate.return_price ?? 0} {currency}</span>
+              </span>
+              <span className="font-arabic text-[10.5px] text-amber-700">للمتابعة الداخلية</span>
+            </div>
+          )}
         </div>
 
         {/* Status, Tracking, Notes & Delete */}

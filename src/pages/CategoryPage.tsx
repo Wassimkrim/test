@@ -864,7 +864,7 @@ export default function CategoryPage({ sectionMode }: CategoryPageProps) {
       )}
 
       <BottomFooterBar />
-      <BottomSectionCards />
+      {targetSection && <BottomSectionCards currentSection={targetSection} />}
           </m.div>
         </AnimatePresence>
       </m.div>

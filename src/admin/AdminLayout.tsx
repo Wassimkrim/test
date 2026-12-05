@@ -2,12 +2,12 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import {
   BarChart3,
+  Building2,
   Coffee,
   ExternalLink,
   Flame,
   FolderOpen,
   FolderTree,
-  Hexagon,
   Image as ImageIcon,
   Layers,
   Loader2,
@@ -38,6 +38,7 @@ import {
 } from '../services/adminService';
 import { invalidateStorefrontCache } from '../services/storeService';
 import { invalidateSectionCache } from '../services/products';
+import { clearZrOfficesCache } from '../services/zrOffices';
 import type {
   Category,
   Coupon,
@@ -48,6 +49,7 @@ import type {
   ProductType,
   SectionItem,
   SubFilter,
+  ZrOffice,
 } from '../types/store';
 
 import StatsPage from './pages/StatsPage';
@@ -65,6 +67,7 @@ import CouponsPage from './pages/CouponsPage';
 import OrdersPage from './pages/OrdersPage';
 import CustomOrdersPage from './pages/CustomOrdersPage';
 import DeliveryPage from './pages/DeliveryPage';
+import ZrOfficesPage from './pages/ZrOfficesPage';
 import CommunesPage from './pages/CommunesPage';
 import AppearancePage from './pages/AppearancePage';
 import AboutContactPage from './pages/AboutContactPage';
@@ -111,7 +114,8 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { path: '/admin/orders', label: 'الطلبات', icon: ShoppingBag },
       { path: '/admin/custom-orders', label: 'الطلبات المخصصة', icon: Sparkles },
-      { path: '/admin/delivery', label: 'التوصيل ومكاتب ZR', icon: Truck },
+      { path: '/admin/delivery', label: 'أسعار التوصيل', icon: Truck },
+      { path: '/admin/zr-offices', label: 'مكاتب ZR EXPRESS', icon: Building2 },
       { path: '/admin/communes', label: 'البلديات', icon: MapPin },
     ],
   },
@@ -151,6 +155,7 @@ function AdminShellInner() {
     sections: SectionItem[];
     heroSlides: HeroSlide[];
     deliveryRates: DeliveryRate[];
+    zrOffices: ZrOffice[];
     orders: Order[];
     coupons: Coupon[];
   }>({
@@ -161,6 +166,7 @@ function AdminShellInner() {
     sections: [],
     heroSlides: [],
     deliveryRates: [],
+    zrOffices: [],
     orders: [],
     coupons: [],
   });
@@ -169,6 +175,7 @@ function AdminShellInner() {
     setLoadingData(true);
     try {
       invalidateStorefrontCache();
+      clearZrOfficesCache();
       invalidateSectionCache('mugs');
       invalidateSectionCache('poster');
       invalidateSectionCache('puzzle');
@@ -400,6 +407,8 @@ function AdminShellInner() {
                     orders={data.orders}
                     products={data.products}
                     coupons={data.coupons}
+                    deliveryRates={data.deliveryRates}
+                    zrOffices={data.zrOffices}
                     settings={settings}
                     onSelectOrder={(o) => {
                       setSelectedOrder(o);
@@ -530,6 +539,7 @@ function AdminShellInner() {
                     products={data.products}
                     productTypes={data.productTypes}
                     deliveryRates={data.deliveryRates}
+                    zrOffices={data.zrOffices}
                     settings={settings}
                     selectedOrder={selectedOrder}
                     onSelectOrder={setSelectedOrder}
@@ -544,6 +554,8 @@ function AdminShellInner() {
                     orders={data.orders}
                     products={data.products}
                     productTypes={data.productTypes}
+                    deliveryRates={data.deliveryRates}
+                    zrOffices={data.zrOffices}
                     settings={settings}
                     selectedOrder={selectedOrder}
                     onSelectOrder={setSelectedOrder}
@@ -553,7 +565,23 @@ function AdminShellInner() {
               />
               <Route
                 path="delivery"
-                element={<DeliveryPage rates={data.deliveryRates} settings={settings} onRefresh={refreshAll} />}
+                element={
+                  <DeliveryPage
+                    rates={data.deliveryRates}
+                    offices={data.zrOffices}
+                    onRefresh={refreshAll}
+                  />
+                }
+              />
+              <Route
+                path="zr-offices"
+                element={
+                  <ZrOfficesPage
+                    offices={data.zrOffices}
+                    rates={data.deliveryRates}
+                    onRefresh={refreshAll}
+                  />
+                }
               />
               <Route
                 path="communes"

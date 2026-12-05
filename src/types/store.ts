@@ -138,17 +138,25 @@ export interface DeliveryRate {
   wilaya_name: string;
   home_price: number;
   desk_price: number;
+  return_price: number;
   enabled: boolean;
 }
 
 export interface ZrOffice {
   id: string;
   wilaya_code: number;
-  commune: string;
   name: string;
-  address?: string;
-  phone?: string;
+  name_ar?: string | null;
+  office_type?: string | null;
+  pickup: boolean;
+  commune: string;
+  address?: string | null;
+  postal_code?: string | null;
+  phone?: string | null;
+  hours?: string | null;
   active: boolean;
+  sort_order?: number | null;
+  created_at?: string | null;
 }
 
 export type CouponType = 'percent' | 'fixed' | 'free_shipping';
@@ -222,6 +230,7 @@ export interface Order {
   commune: string;
   address: string;
   delivery_type: DeliveryType;
+  desk_office_id?: string | null;
   desk_name: string | null;
   notes: string | null;
   items: OrderItemPayload[];

@@ -54,7 +54,9 @@ export function getInitialStorefrontSnapshot(): {
       snapshot: {
         settings: cached.settings,
         sections: cached.sections.length > 0 ? cached.sections : DEMO_SECTIONS,
-        deliveryRates: Array.isArray(cached.deliveryRates) ? cached.deliveryRates : [],
+        deliveryRates: Array.isArray(cached.deliveryRates)
+          ? cached.deliveryRates.filter((r) => r.enabled)
+          : [],
         usingDemoFallback: Boolean(cached.usingDemoFallback),
         sectionsError: cached.sectionsError ?? null,
       },
@@ -360,22 +362,6 @@ function mergeSettings(rows: Array<{ key: string; value: unknown }>): StoreSetti
           merged.wilaya_delivery_modes = cleanModes;
         }
         break;
-      case 'zr_offices':
-        if (Array.isArray(val)) {
-          merged.zr_offices = val
-            .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-            .map((item, idx) => ({
-              id: String(item.id || `zr-${idx}`),
-              wilaya_code: Number(item.wilaya_code || 0),
-              commune: String(item.commune || '').trim(),
-              name: String(item.name || '').trim(),
-              address: item.address ? String(item.address).trim() : '',
-              phone: item.phone ? String(item.phone).trim() : '',
-              active: item.active !== false,
-            }))
-            .filter((o) => o.wilaya_code > 0 && (o.name || o.commune));
-        }
-        break;
     }
   }
   return merged;
@@ -482,8 +468,8 @@ export async function fetchStorefrontSnapshot(signal?: AbortSignal): Promise<Sto
         const sections = (sectionsRes.data as SectionItem[]) || [];
         const deliveryRates =
           deliveryRes.rates.length > 0
-            ? deliveryRes.rates
-            : cachedSnapshot?.deliveryRates || [];
+            ? deliveryRes.rates.filter((r) => r.enabled)
+            : (cachedSnapshot?.deliveryRates || []).filter((r) => r.enabled);
 
         const isSectionsNetworkErr = isNetworkError(sectionsRes.error);
         const sectionsErrStr =
@@ -497,7 +483,7 @@ export async function fetchStorefrontSnapshot(signal?: AbortSignal): Promise<Sto
               ? mergeSettings(settingsRows)
               : cachedSnapshot?.settings || DEFAULT_STORE_SETTINGS,
           sections:
-            sections.length > 0
+            !sectionsRes.error && Array.isArray(sectionsRes.data)
               ? sections
               : cachedSnapshot?.sections && cachedSnapshot.sections.length > 0
                 ? cachedSnapshot.sections
@@ -565,9 +551,34 @@ export function subscribeToStorefrontChanges(onUpdate: () => void): () => void {
 
   document.addEventListener('visibilitychange', onVisibilityChange);
 
+  let cancelled = false;
+  let realtimeChannel: ReturnType<typeof supabase.channel> | null = null;
+  const subscribeTimer = window.setTimeout(() => {
+    if (cancelled || !supabase) return;
+    try {
+      realtimeChannel = supabase
+        .channel('storefront-sections-realtime')
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'sections' },
+          () => {
+            debouncer.trigger();
+          }
+        )
+        .subscribe();
+    } catch {
+      // ignore realtime setup failures in constrained environments
+    }
+  }, 1500);
+
   return () => {
+    cancelled = true;
+    window.clearTimeout(subscribeTimer);
     debouncer.cancel();
     document.removeEventListener('visibilitychange', onVisibilityChange);
+    if (realtimeChannel && supabase) {
+      void supabase.removeChannel(realtimeChannel);
+    }
   };
 }
 
@@ -578,7 +589,7 @@ export interface CreateOrderInput {
   commune: string;
   address: string;
   delivery_type: DeliveryType;
-  desk_name?: string;
+  office_id?: string;
   notes?: string;
   coupon_code?: string;
   items: OrderItemPayload[];
@@ -706,6 +717,12 @@ export function mapOrderRpcError(rawMessage: string): string {
   }
   if (lower.includes('invalid_phone')) {
     return 'رقم الهاتف غير صالح. يرجى إدخال رقم جزائري صحيح يبدأ بـ 05 أو 06 أو 07 ومكوّن من 10 أرقام.';
+  }
+  if (lower.includes('invalid_office')) {
+    return 'المكتب غير صالح، اختر مكتباً من القائمة';
+  }
+  if (lower.includes('desk_unavailable')) {
+    return 'التوصيل إلى المكتب غير متوفر في هذه الولاية';
   }
   if (lower.includes('invalid_wilaya')) {
     return 'الولاية المختارة غير متوفرة حالياً للتوصيل.';

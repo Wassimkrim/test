@@ -20,6 +20,7 @@ import {
   type Product,
   type ProductType,
   type StoreSettings,
+  type ZrOffice,
 } from '../../types/store';
 
 interface OrdersPageProps {
@@ -27,6 +28,7 @@ interface OrdersPageProps {
   products: Product[];
   productTypes: ProductType[];
   deliveryRates: DeliveryRate[];
+  zrOffices: ZrOffice[];
   settings: StoreSettings;
   selectedOrder: Order | null;
   onSelectOrder: (o: Order | null) => void;
@@ -47,6 +49,7 @@ export default function OrdersPage({
   products,
   productTypes,
   deliveryRates,
+  zrOffices,
   settings,
   selectedOrder,
   onSelectOrder,
@@ -99,13 +102,30 @@ export default function OrdersPage({
     });
   }, [orders, search, customOnly, statusF, wilayaF, deliveryF, couponF, dateFrom, dateTo]);
 
+  const officeById = useMemo(() => {
+    const map = new Map<string, ZrOffice>();
+    for (const o of zrOffices) {
+      map.set(o.id, o);
+    }
+    return map;
+  }, [zrOffices]);
+
   const exportCsv = () => {
+    const esc = (v: string | null | undefined) =>
+      `"${String(v ?? '').replace(/"/g, '""')}"`;
     const rows = [
-      'order_number,is_custom,customer_name,phone,wilaya,commune,delivery_type,subtotal,discount,coupon,delivery_fee,total,status,date',
+      'order_number,is_custom,customer_name,phone,wilaya,commune,delivery_type,office_name,office_phone,subtotal,discount,coupon,delivery_fee,total,status,date',
     ];
     for (const o of filtered) {
+      const office =
+        o.delivery_type === 'desk' && o.desk_office_id
+          ? officeById.get(o.desk_office_id)
+          : undefined;
+      const officeName =
+        o.delivery_type === 'desk' ? office?.name || o.desk_name || '' : '';
+      const officePhone = o.delivery_type === 'desk' ? office?.phone || '' : '';
       rows.push(
-        `${o.order_number},${o.is_custom ? 'yes' : 'no'},"${o.customer_name}",${o.phone},"${o.wilaya_name}","${o.commune}",${o.delivery_type},${o.subtotal},${o.discount || 0},${o.coupon_code || ''},${o.delivery_fee},${o.total},${o.status},${o.created_at.slice(0, 10)}`
+        `${o.order_number},${o.is_custom ? 'yes' : 'no'},${esc(o.customer_name)},${o.phone},${esc(o.wilaya_name)},${esc(o.commune)},${o.delivery_type},${esc(officeName)},${esc(officePhone)},${o.subtotal},${o.discount || 0},${o.coupon_code || ''},${o.delivery_fee},${o.total},${o.status},${o.created_at.slice(0, 10)}`
       );
     }
     const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
@@ -645,6 +665,8 @@ export default function OrdersPage({
         selectedOrder={selectedOrder}
         products={products}
         productTypes={productTypes}
+        deliveryRates={deliveryRates}
+        zrOffices={zrOffices}
         settings={settings}
         onClose={() => onSelectOrder(null)}
         onUpdateSelected={onSelectOrder}

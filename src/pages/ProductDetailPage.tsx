@@ -788,7 +788,7 @@ export default function ProductDetailPage() {
       )}
 
       <BottomFooterBar />
-      <BottomSectionCards />
+      <BottomSectionCards currentSection={product.section} />
 
       {/* Fullscreen Image Zoom Lightbox */}
       <AnimatePresence>

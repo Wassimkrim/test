@@ -360,7 +360,7 @@ export default function CustomOrderPage() {
       </div>
 
       <BottomFooterBar />
-      <BottomSectionCards />
+      <BottomSectionCards currentSection="custom" />
     </PageShell>
   );
 }

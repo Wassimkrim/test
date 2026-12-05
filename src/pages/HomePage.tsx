@@ -497,8 +497,8 @@ export default function HomePage() {
         {/* Bottom Translucent Bar */}
         <BottomFooterBar />
 
-        {/* 3 Bottom Section Cards: POSTER, INFINITE PUZZEL, CUSTOM ORDER */}
-        <BottomSectionCards />
+        {/* 3 Bottom Section Cards (excludes mugs) */}
+        <BottomSectionCards currentSection="mugs" />
       </div>
     </PageShell>
   );
